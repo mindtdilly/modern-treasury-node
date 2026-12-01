@@ -1,7 +1,3 @@
-// File generated from our OpenAPI spec by Stainless. See CONTRIBUTING.md for details.
-
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
@@ -9,56 +5,14 @@ import {
   ListToolsRequestSchema,
   SetLevelRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { ClientOptions } from 'modern-treasury';
-import ModernTreasury from 'modern-treasury';
+import ModernTreasury, { ClientOptions } from 'modern-treasury';
 import { codeTool } from './code-tool';
-import docsSearchTool from './docs-search-tool';
-import { setLocalSearch } from './docs-search-tool';
-import { LocalDocsSearch } from './local-docs-search';
+import { createDocsSearchTool } from './docs-search-tool';
 import { getInstructions } from './instructions';
 import { McpOptions } from './options';
 import { blockedMethodsForCodeTool } from './methods';
 import { HandlerFunction, McpRequestContext, ToolCallResult, McpTool } from './types';
-
-const FALLBACK_VERSION = '4.23.0';
-
-let _version: string | undefined;
-
-/**
- * Reads the server version from package.json so it cannot drift from the published version.
- * Falls back to the generated constant if package.json cannot be found (e.g. in an ESM build).
- */
-const readVersion = (): string => {
-  if (_version) return _version;
-  for (const candidate of ['package.json', '../package.json']) {
-    try {
-      const version = JSON.parse(readFileSync(join(__dirname, candidate), 'utf8')).version;
-      if (typeof version === 'string' && version) {
-        _version = version;
-        return version;
-      }
-    } catch {
-      // Try the next candidate
-    }
-  }
-  _version = FALLBACK_VERSION;
-  return _version;
-};
-
-// The local docs index is expensive to build, so build it once per docsDir and share it
-// across all servers in this process (HTTP mode creates a new server per request).
-const localSearchCache = new Map<string, Promise<LocalDocsSearch>>();
-
-const getLocalSearch = (docsDir: string | undefined): Promise<LocalDocsSearch> => {
-  const key = docsDir ?? '';
-  let pending = localSearchCache.get(key);
-  if (!pending) {
-    pending = LocalDocsSearch.create(docsDir ? { docsDir } : undefined);
-    pending.catch(() => localSearchCache.delete(key));
-    localSearchCache.set(key, pending);
-  }
-  return pending;
-};
+import { readPackageVersion } from './package-version.cjs';
 
 export const newMcpServer = async ({
   stainlessApiKey,
@@ -66,22 +20,14 @@ export const newMcpServer = async ({
 }: {
   stainlessApiKey?: string | undefined;
   customInstructionsPath?: string | undefined;
-}) =>
-  new McpServer(
-    {
-      name: 'modern_treasury_api',
-      version: readVersion(),
-    },
-    {
-      instructions: await getInstructions({ stainlessApiKey, customInstructionsPath }),
-      capabilities: { tools: {}, logging: {} },
-    },
-  );
+}) => new McpServer(
+  { name: 'modern_treasury_api', version: readPackageVersion() },
+  {
+    instructions: await getInstructions({ stainlessApiKey, customInstructionsPath }),
+    capabilities: { tools: {}, logging: {} },
+  },
+);
 
-/**
- * Initializes the provided MCP Server with the given tools and handlers.
- * If not provided, the default client, tools and handlers will be used.
- */
 export async function initMcpServer(params: {
   server: Server | McpServer;
   clientOptions?: ClientOptions;
@@ -92,35 +38,22 @@ export async function initMcpServer(params: {
   mcpClientInfo?: { name: string; version: string } | undefined;
 }) {
   const server = params.server instanceof McpServer ? params.server.server : params.server;
-
-  const logAtLevel =
-    (level: 'debug' | 'info' | 'warning' | 'error') =>
+  const logAtLevel = (level: 'debug' | 'info' | 'warning' | 'error') =>
     (message: string, ...rest: unknown[]) => {
-      void server.sendLoggingMessage({
-        level,
-        data: { message, rest },
-      });
+      void server.sendLoggingMessage({ level, data: { message, rest } });
     };
   const logger = {
-    debug: logAtLevel('debug'),
-    info: logAtLevel('info'),
-    warn: logAtLevel('warning'),
-    error: logAtLevel('error'),
+    debug: logAtLevel('debug'), info: logAtLevel('info'),
+    warn: logAtLevel('warning'), error: logAtLevel('error'),
   };
-
-  if (params.mcpOptions?.docsSearchMode === 'local') {
-    setLocalSearch(await getLocalSearch(params.mcpOptions?.docsDir));
-  }
-
-  let _client: ModernTreasury | undefined;
-  let _clientError: Error | undefined;
-  let _logLevel: 'debug' | 'info' | 'warn' | 'error' | 'off' | undefined;
-
+  let client: ModernTreasury | undefined;
+  let clientError: Error | undefined;
+  let logLevel: 'debug' | 'info' | 'warn' | 'error' | 'off' | undefined;
   const getClient = (): ModernTreasury => {
-    if (_clientError) throw _clientError;
-    if (!_client) {
+    if (clientError) throw clientError;
+    if (!client) {
       try {
-        _client = new ModernTreasury({
+        client = new ModernTreasury({
           logger,
           ...params.clientOptions,
           defaultHeaders: {
@@ -128,121 +61,80 @@ export async function initMcpServer(params: {
             'X-Stainless-MCP': 'true',
           },
         });
-        if (_logLevel) {
-          _client = _client.withOptions({ logLevel: _logLevel });
-        }
-      } catch (e) {
-        _clientError = e instanceof Error ? e : new Error(String(e));
-        throw _clientError;
+        if (logLevel) client = client.withOptions({ logLevel });
+      } catch (error) {
+        clientError = error instanceof Error ? error : new Error(String(error));
+        throw clientError;
       }
     }
-    return _client;
+    return client;
   };
-
   const providedTools = selectTools(params.mcpOptions);
-  const toolMap = Object.fromEntries(providedTools.map((mcpTool) => [mcpTool.tool.name, mcpTool]));
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    return {
-      tools: providedTools.map((mcpTool) => mcpTool.tool),
-    };
-  });
-
+  const toolMap = Object.fromEntries(providedTools.map((entry) => [entry.tool.name, entry]));
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: providedTools.map((entry) => entry.tool),
+  }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
-    const mcpTool = toolMap[name];
-    if (!mcpTool) {
-      throw new Error(`Unknown tool: ${name}`);
+    const selected = toolMap[request.params.name];
+    if (!selected) throw new Error(`Unknown tool: ${request.params.name}`);
+    // Documentation search does not need API credentials. Each selected tool closes over
+    // its own docs directory; only the immutable search index is cached process-wide.
+    if (request.params.name === 'search_docs') {
+      return selected.handler({
+        reqContext: {} as McpRequestContext,
+        args: request.params.arguments ?? {},
+      });
     }
-
-    let client: ModernTreasury;
+    let sdkClient: ModernTreasury;
     try {
-      client = getClient();
+      sdkClient = getClient();
     } catch (error) {
       return {
-        content: [
-          {
-            type: 'text' as const,
-            text: `Failed to initialize client: ${error instanceof Error ? error.message : String(error)}`,
-          },
-        ],
+        content: [{ type: 'text' as const, text: `Failed to initialize client: ${error instanceof Error ? error.message : String(error)}` }],
         isError: true,
       };
     }
-
     return executeHandler({
-      handler: mcpTool.handler,
+      handler: selected.handler,
       reqContext: {
-        client,
+        client: sdkClient,
         stainlessApiKey: params.stainlessApiKey ?? params.mcpOptions?.stainlessApiKey,
         upstreamClientEnvs: params.upstreamClientEnvs,
         mcpSessionId: params.mcpSessionId,
         mcpClientInfo: params.mcpClientInfo,
       },
-      args,
+      args: request.params.arguments,
     });
   });
-
   server.setRequestHandler(SetLevelRequestSchema, async (request) => {
-    const { level } = request.params;
-    let logLevel: 'debug' | 'info' | 'warn' | 'error' | 'off';
-    switch (level) {
-      case 'debug':
-        logLevel = 'debug';
-        break;
-      case 'info':
-        logLevel = 'info';
-        break;
-      case 'notice':
-      case 'warning':
-        logLevel = 'warn';
-        break;
-      case 'error':
-        logLevel = 'error';
-        break;
-      default:
-        logLevel = 'off';
-        break;
+    switch (request.params.level) {
+      case 'debug': logLevel = 'debug'; break;
+      case 'info': logLevel = 'info'; break;
+      case 'notice': case 'warning': logLevel = 'warn'; break;
+      case 'error': logLevel = 'error'; break;
+      default: logLevel = 'off';
     }
-    _logLevel = logLevel;
-    if (_client) {
-      _client = _client.withOptions({ logLevel });
-    }
+    if (client) client = client.withOptions({ logLevel });
     return {};
   });
 }
 
-/**
- * Selects the tools to include in the MCP Server based on the provided options.
- */
 export function selectTools(options?: McpOptions): McpTool[] {
-  const includedTools = [];
-
+  const tools: McpTool[] = [];
   if (options?.includeCodeTool ?? true) {
-    includedTools.push(
-      codeTool({
-        blockedMethods: blockedMethodsForCodeTool(options),
-        codeExecutionMode: options?.codeExecutionMode ?? 'local',
-      }),
-    );
+    tools.push(codeTool({
+      blockedMethods: blockedMethodsForCodeTool(options),
+      codeExecutionMode: options?.codeExecutionMode ?? 'local',
+    }));
   }
-  if (options?.includeDocsTools ?? true) {
-    includedTools.push(docsSearchTool);
-  }
-  return includedTools;
+  if (options?.includeDocsTools ?? true) tools.push(createDocsSearchTool(options?.docsDir));
+  return tools;
 }
 
-/**
- * Runs the provided handler with the given client and arguments.
- */
-export async function executeHandler({
-  handler,
-  reqContext,
-  args,
-}: {
+export async function executeHandler({ handler, reqContext, args }: {
   handler: HandlerFunction;
   reqContext: McpRequestContext;
   args: Record<string, unknown> | undefined;
 }): Promise<ToolCallResult> {
-  return await handler({ reqContext, args: args || {} });
+  return await handler({ reqContext, args: args ?? {} });
 }
