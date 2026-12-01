@@ -1,5 +1,7 @@
 // File generated from our OpenAPI spec by Stainless. See CONTRIBUTING.md for details.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import {
@@ -18,6 +20,46 @@ import { McpOptions } from './options';
 import { blockedMethodsForCodeTool } from './methods';
 import { HandlerFunction, McpRequestContext, ToolCallResult, McpTool } from './types';
 
+const FALLBACK_VERSION = '4.23.0';
+
+let _version: string | undefined;
+
+/**
+ * Reads the server version from package.json so it cannot drift from the published version.
+ * Falls back to the generated constant if package.json cannot be found (e.g. in an ESM build).
+ */
+const readVersion = (): string => {
+  if (_version) return _version;
+  for (const candidate of ['package.json', '../package.json']) {
+    try {
+      const version = JSON.parse(readFileSync(join(__dirname, candidate), 'utf8')).version;
+      if (typeof version === 'string' && version) {
+        _version = version;
+        return version;
+      }
+    } catch {
+      // Try the next candidate
+    }
+  }
+  _version = FALLBACK_VERSION;
+  return _version;
+};
+
+// The local docs index is expensive to build, so build it once per docsDir and share it
+// across all servers in this process (HTTP mode creates a new server per request).
+const localSearchCache = new Map<string, Promise<LocalDocsSearch>>();
+
+const getLocalSearch = (docsDir: string | undefined): Promise<LocalDocsSearch> => {
+  const key = docsDir ?? '';
+  let pending = localSearchCache.get(key);
+  if (!pending) {
+    pending = LocalDocsSearch.create(docsDir ? { docsDir } : undefined);
+    pending.catch(() => localSearchCache.delete(key));
+    localSearchCache.set(key, pending);
+  }
+  return pending;
+};
+
 export const newMcpServer = async ({
   stainlessApiKey,
   customInstructionsPath,
@@ -28,7 +70,7 @@ export const newMcpServer = async ({
   new McpServer(
     {
       name: 'modern_treasury_api',
-      version: '4.23.0',
+      version: readVersion(),
     },
     {
       instructions: await getInstructions({ stainlessApiKey, customInstructionsPath }),
@@ -67,9 +109,7 @@ export async function initMcpServer(params: {
   };
 
   if (params.mcpOptions?.docsSearchMode === 'local') {
-    const docsDir = params.mcpOptions?.docsDir;
-    const localSearch = await LocalDocsSearch.create(docsDir ? { docsDir } : undefined);
-    setLocalSearch(localSearch);
+    setLocalSearch(await getLocalSearch(params.mcpOptions?.docsDir));
   }
 
   let _client: ModernTreasury | undefined;

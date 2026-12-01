@@ -117,6 +117,35 @@ export function codeTool({
   return { metadata, tool, handler };
 }
 
+const DEFAULT_CODE_TIMEOUT_MS = 60_000;
+
+// Environment variables passed through to the Deno subprocess, compared case-insensitively.
+// Everything else is dropped so that executed code cannot read unrelated host secrets.
+const PASSTHROUGH_ENV_KEYS = new Set([
+  'PATH',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'DENO_DIR',
+  'TMPDIR',
+  'TMP',
+  'TEMP',
+  'SYSTEMROOT',
+]);
+
+const filterEnv = (env: Record<string, string | undefined> | undefined): Record<string, string> => {
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (typeof value !== 'string') continue;
+    const upperKey = key.toUpperCase();
+    if (upperKey.startsWith('MODERN_TREASURY_') || PASSTHROUGH_ENV_KEYS.has(upperKey)) {
+      filtered[key] = value;
+    }
+  }
+  return filtered;
+};
+
 const localDenoHandler = async ({
   reqContext,
   args,
@@ -192,14 +221,22 @@ const localDenoHandler = async ({
     printOutput: true,
     spawnOptions: {
       cwd: path.dirname(workerPath),
-      // Merge any upstream client envs into the Deno subprocess environment,
-      // with the upstream env vars taking precedence.
-      env: { ...process.env, ...reqContext.upstreamClientEnvs },
+      // Pass only an allowlisted subset of the host and upstream client envs into the Deno
+      // subprocess, with the upstream env vars taking precedence.
+      env: { ...filterEnv(process.env), ...filterEnv(reqContext.upstreamClientEnvs) },
     },
   });
 
+  const timeoutMs = Number(process.env['MCP_SERVER_CODE_TIMEOUT_MS']) || DEFAULT_CODE_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Code execution timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+
   try {
-    const resp = await new Promise<Response>((resolve, reject) => {
+    const request = new Promise<Response>((resolve, reject) => {
       worker.addEventListener('exit', (exitCode) => {
         reject(new Error(`Worker exited with code ${exitCode}`));
       });
@@ -257,6 +294,9 @@ const localDenoHandler = async ({
       req.end();
     });
 
+    // Whichever settles first wins; the finally block terminates the worker either way.
+    const resp = await Promise.race([request, timeout]);
+
     if (resp.status === 200) {
       const { result, log_lines, err_lines } = (await resp.json()) as WorkerOutput;
       const returnOutput: ContentBlock | null =
@@ -311,7 +351,10 @@ const localDenoHandler = async ({
         isError: true,
       };
     }
+  } catch (e) {
+    return asErrorResult(e instanceof Error ? e.message : String(e));
   } finally {
+    clearTimeout(timer);
     worker.terminate();
   }
 };
