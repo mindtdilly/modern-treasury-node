@@ -8,13 +8,14 @@ export const parseClientAuthHeaders = (req: IncomingMessage, required?: boolean)
   if (req.headers.authorization) {
     const scheme = req.headers.authorization.split(' ')[0]!;
     const value = req.headers.authorization.slice(scheme.length + 1);
-    switch (scheme) {
-      case 'Basic':
+    switch (scheme.toLowerCase()) {
+      case 'basic': {
         const rawValue = Buffer.from(value, 'base64').toString();
         return {
           organizationID: rawValue.slice(0, rawValue.search(':')),
           apiKey: rawValue.slice(rawValue.search(':') + 1),
         };
+      }
       default:
         throw new Error(
           'Unsupported authorization scheme. Expected the "Authorization" header to be a supported scheme (Basic).',

@@ -1,9 +1,7 @@
-// File generated from our OpenAPI spec by Stainless. See CONTRIBUTING.md for details.
-
+import { resolve } from 'node:path';
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { Metadata, McpRequestContext, asTextContentResult } from './types';
-
-import type { LocalDocsSearch } from './local-docs-search';
+import { McpTool, Metadata, asTextContentResult } from './types';
+import { LocalDocsSearch } from './local-docs-search';
 
 export const metadata: Metadata = {
   resource: 'all',
@@ -14,66 +12,68 @@ export const metadata: Metadata = {
 
 export const tool: Tool = {
   name: 'search_docs',
-  description:
-    'Search SDK documentation to find methods, parameters, and usage examples for interacting with the API. Use this before writing code when you need to discover the right approach.',
+  description: 'Search SDK documentation for methods, parameters, and examples before writing API code.',
   inputSchema: {
     type: 'object',
     properties: {
-      query: {
-        type: 'string',
-        description: 'The query to search for.',
-      },
+      query: { type: 'string', description: 'The query to search for.' },
       language: {
         type: 'string',
-        description: 'The language for the SDK to search for.',
         enum: ['http', 'python', 'go', 'typescript', 'javascript', 'terraform', 'ruby', 'java', 'kotlin'],
       },
-      detail: {
-        type: 'string',
-        description: 'The amount of detail to return.',
-        enum: ['default', 'verbose'],
-      },
+      detail: { type: 'string', enum: ['default', 'verbose'] },
     },
     required: ['query', 'language'],
   },
-  annotations: {
-    readOnlyHint: true,
-  },
+  annotations: { readOnlyHint: true },
 };
 
-let _localSearch: LocalDocsSearch | undefined;
+const cache = new Map<string, Promise<LocalDocsSearch>>();
+const MAX_CACHED_DIRECTORIES = 16;
 
-export function setLocalSearch(search: LocalDocsSearch): void {
-  _localSearch = search;
-}
-
-async function searchLocal(args: Record<string, unknown>): Promise<unknown> {
-  if (!_localSearch) {
-    throw new Error('Local search not initialized');
+function getSearch(docsDir?: string): Promise<LocalDocsSearch> {
+  const canonicalDir = docsDir === undefined ? undefined : resolve(docsDir);
+  const key = canonicalDir ?? '';
+  const existing = cache.get(key);
+  if (existing) {
+    cache.delete(key);
+    cache.set(key, existing);
+    return existing;
   }
-
-  const query = (args['query'] as string) ?? '';
-  const language = (args['language'] as string) ?? 'typescript';
-  const detail = (args['detail'] as string) ?? 'default';
-
-  return _localSearch.search({
-    query,
-    language,
-    detail,
-    maxResults: 10,
-  }).results;
+  const pending = LocalDocsSearch.create(canonicalDir ? { docsDir: canonicalDir } : undefined);
+  cache.set(key, pending);
+  void pending.catch(() => {
+    if (cache.get(key) === pending) cache.delete(key);
+  });
+  if (cache.size > MAX_CACHED_DIRECTORIES) {
+    cache.delete(cache.keys().next().value!);
+  }
+  return pending;
 }
 
-export const handler = async ({
-  reqContext,
-  args,
-}: {
-  reqContext: McpRequestContext;
-  args: Record<string, unknown> | undefined;
-}) => {
-  const body = args ?? {};
+export function createDocsSearchTool(docsDir?: string): McpTool {
+  const directory = docsDir === undefined ? undefined : resolve(docsDir);
+  return {
+    metadata,
+    tool,
+    handler: async ({ args }) => {
+      const body = args ?? {};
+      if (typeof body['query'] !== 'string' || typeof body['language'] !== 'string') {
+        throw new Error('search_docs requires string query and language arguments');
+      }
+      const search = await getSearch(directory);
+      return asTextContentResult(
+        search.search({
+          query: body['query'],
+          language: body['language'],
+          detail: typeof body['detail'] === 'string' ? body['detail'] : 'default',
+          maxResults: 10,
+        }).results,
+      );
+    },
+  };
+}
 
-  return asTextContentResult(await searchLocal(body));
-};
-
-export default { metadata, tool, handler };
+const docsSearchTool = createDocsSearchTool();
+export const handler = docsSearchTool.handler;
+export default docsSearchTool;

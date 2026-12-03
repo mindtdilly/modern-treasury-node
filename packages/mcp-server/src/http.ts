@@ -8,7 +8,7 @@ import pino from 'pino';
 import pinoHttp from 'pino-http';
 import { getStainlessApiKey, parseClientAuthHeaders } from './auth';
 import { getLogger } from './logger';
-import { McpOptions } from './options';
+import { McpOptions, parseQueryOptions } from './options';
 import { initMcpServer, newMcpServer } from './server';
 
 const newServer = async ({
@@ -22,11 +22,41 @@ const newServer = async ({
   req: express.Request;
   res: express.Response;
 }): Promise<McpServer | null> => {
-  const stainlessApiKey = getStainlessApiKey(req, mcpOptions);
-  const customInstructionsPath = mcpOptions.customInstructionsPath;
-  const server = await newMcpServer({ stainlessApiKey, customInstructionsPath });
+  // Apply per-request query options (?tools=, ?no_tools=) on top of the server defaults.
+  let queryOptions: McpOptions;
+  try {
+    queryOptions = parseQueryOptions(mcpOptions, req.query);
+  } catch (error) {
+    res.status(400).json({
+      jsonrpc: '2.0',
+      error: {
+        code: -32602,
+        message: `Invalid query options: ${error instanceof Error ? error.message : String(error)}`,
+      },
+      id: null,
+    });
+    return null;
+  }
 
-  const authOptions = parseClientAuthHeaders(req, false);
+  let authOptions: Partial<ClientOptions>;
+  try {
+    authOptions = parseClientAuthHeaders(req, false);
+  } catch (error) {
+    res.setHeader('WWW-Authenticate', 'Basic');
+    res.status(401).json({
+      jsonrpc: '2.0',
+      error: {
+        code: -32000,
+        message: error instanceof Error ? error.message : String(error),
+      },
+      id: null,
+    });
+    return null;
+  }
+
+  const stainlessApiKey = getStainlessApiKey(req, queryOptions);
+  const customInstructionsPath = queryOptions.customInstructionsPath;
+  const server = await newMcpServer({ stainlessApiKey, customInstructionsPath });
 
   let upstreamClientEnvs: Record<string, string> | undefined;
   const clientEnvsHeader = req.headers['x-stainless-mcp-client-envs'];
@@ -47,14 +77,14 @@ const newServer = async ({
   // they're not a hard security boundary, so we allow arbitrary, client-driven overrides.
   //
   // See the Stainless MCP documentation for more details.
-  let effectiveMcpOptions = mcpOptions;
+  let effectiveMcpOptions = queryOptions;
   const clientPermissionsHeader = req.headers['x-stainless-mcp-client-permissions'];
   if (typeof clientPermissionsHeader === 'string') {
     try {
       const parsed = JSON.parse(clientPermissionsHeader);
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         effectiveMcpOptions = {
-          ...mcpOptions,
+          ...queryOptions,
           ...(typeof parsed.allow_http_gets === 'boolean' && { codeAllowHttpGets: parsed.allow_http_gets }),
           ...(Array.isArray(parsed.allowed_methods) && { codeAllowedMethods: parsed.allowed_methods }),
           ...(Array.isArray(parsed.blocked_methods) && { codeBlockedMethods: parsed.blocked_methods }),
@@ -98,7 +128,7 @@ const post =
   (options: { clientOptions: ClientOptions; mcpOptions: McpOptions }) =>
   async (req: express.Request, res: express.Response) => {
     const server = await newServer({ ...options, req, res });
-    // If we return null, we already set the authorization error.
+    // If we return null, we already sent the error response.
     if (server === null) return;
     const transport = new StreamableHTTPServerTransport();
     await server.connect(transport as any);
@@ -212,7 +242,10 @@ export const launchStreamableHTTPServer = async ({
   port: number | string | undefined;
 }) => {
   const app = streamableHTTPApp({ mcpOptions });
-  const server = app.listen(port);
+  // Bind TCP listeners to localhost unless MCP_SERVER_HOST says otherwise.
+  // A string port is a Unix socket path and is unaffected.
+  const host = process.env['MCP_SERVER_HOST'] || '127.0.0.1';
+  const server = typeof port === 'string' ? app.listen(port) : app.listen(port ?? 0, host);
   const address = server.address();
 
   const logger = getLogger();
@@ -220,7 +253,7 @@ export const launchStreamableHTTPServer = async ({
   if (typeof address === 'string') {
     logger.info(`MCP Server running on streamable HTTP at ${address}`);
   } else if (address !== null) {
-    logger.info(`MCP Server running on streamable HTTP on port ${address.port}`);
+    logger.info(`MCP Server running on streamable HTTP on ${address.address}:${address.port}`);
   } else {
     logger.info(`MCP Server running on streamable HTTP on port ${port}`);
   }

@@ -161,25 +161,30 @@ const QueryOptions = z.object({
   tool: coerceArray(z.string()).describe('Include tools matching the specified names'),
 });
 
+/**
+ * Applies per-request query options on top of the server defaults.
+ *
+ * `?no_tools=` disables a tool and `?tools=` enables one, including a tool that the server
+ * defaults had disabled. All other defaults (method allow/block lists, docs settings,
+ * Stainless API key, custom instructions path) are preserved.
+ */
 export function parseQueryOptions(defaultOptions: McpOptions, query: unknown): McpOptions {
   const queryObject = typeof query === 'string' ? qs.parse(query) : query;
-  const queryOptions = QueryOptions.parse(queryObject);
+  const queryOptions = QueryOptions.parse(queryObject ?? {});
 
-  let codeTool: boolean | undefined =
-    queryOptions.no_tools && queryOptions.no_tools?.includes('code') ? false
+  const codeTool: boolean | undefined =
+    queryOptions.no_tools?.includes('code') ? false
     : queryOptions.tools?.includes('code') ? true
     : defaultOptions.includeCodeTool;
 
-  let docsTools: boolean | undefined =
-    queryOptions.no_tools && queryOptions.no_tools?.includes('docs') ? false
+  const docsTools: boolean | undefined =
+    queryOptions.no_tools?.includes('docs') ? false
     : queryOptions.tools?.includes('docs') ? true
     : defaultOptions.includeDocsTools;
 
   return {
+    ...defaultOptions,
     ...(codeTool !== undefined && { includeCodeTool: codeTool }),
     ...(docsTools !== undefined && { includeDocsTools: docsTools }),
-    codeExecutionMode: defaultOptions.codeExecutionMode,
-    docsSearchMode: defaultOptions.docsSearchMode,
-    docsDir: defaultOptions.docsDir,
   };
 }
