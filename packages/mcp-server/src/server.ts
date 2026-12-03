@@ -20,13 +20,14 @@ export const newMcpServer = async ({
 }: {
   stainlessApiKey?: string | undefined;
   customInstructionsPath?: string | undefined;
-}) => new McpServer(
-  { name: 'modern_treasury_api', version: readPackageVersion() },
-  {
-    instructions: await getInstructions({ stainlessApiKey, customInstructionsPath }),
-    capabilities: { tools: {}, logging: {} },
-  },
-);
+}) =>
+  new McpServer(
+    { name: 'modern_treasury_api', version: readPackageVersion() },
+    {
+      instructions: await getInstructions({ stainlessApiKey, customInstructionsPath }),
+      capabilities: { tools: {}, logging: {} },
+    },
+  );
 
 export async function initMcpServer(params: {
   server: Server | McpServer;
@@ -38,13 +39,16 @@ export async function initMcpServer(params: {
   mcpClientInfo?: { name: string; version: string } | undefined;
 }) {
   const server = params.server instanceof McpServer ? params.server.server : params.server;
-  const logAtLevel = (level: 'debug' | 'info' | 'warning' | 'error') =>
+  const logAtLevel =
+    (level: 'debug' | 'info' | 'warning' | 'error') =>
     (message: string, ...rest: unknown[]) => {
       void server.sendLoggingMessage({ level, data: { message, rest } });
     };
   const logger = {
-    debug: logAtLevel('debug'), info: logAtLevel('info'),
-    warn: logAtLevel('warning'), error: logAtLevel('error'),
+    debug: logAtLevel('debug'),
+    info: logAtLevel('info'),
+    warn: logAtLevel('warning'),
+    error: logAtLevel('error'),
   };
   let client: ModernTreasury | undefined;
   let clientError: Error | undefined;
@@ -90,7 +94,12 @@ export async function initMcpServer(params: {
       sdkClient = getClient();
     } catch (error) {
       return {
-        content: [{ type: 'text' as const, text: `Failed to initialize client: ${error instanceof Error ? error.message : String(error)}` }],
+        content: [
+          {
+            type: 'text' as const,
+            text: `Failed to initialize client: ${error instanceof Error ? error.message : String(error)}`,
+          },
+        ],
         isError: true,
       };
     }
@@ -108,11 +117,21 @@ export async function initMcpServer(params: {
   });
   server.setRequestHandler(SetLevelRequestSchema, async (request) => {
     switch (request.params.level) {
-      case 'debug': logLevel = 'debug'; break;
-      case 'info': logLevel = 'info'; break;
-      case 'notice': case 'warning': logLevel = 'warn'; break;
-      case 'error': logLevel = 'error'; break;
-      default: logLevel = 'off';
+      case 'debug':
+        logLevel = 'debug';
+        break;
+      case 'info':
+        logLevel = 'info';
+        break;
+      case 'notice':
+      case 'warning':
+        logLevel = 'warn';
+        break;
+      case 'error':
+        logLevel = 'error';
+        break;
+      default:
+        logLevel = 'off';
     }
     if (client) client = client.withOptions({ logLevel });
     return {};
@@ -122,16 +141,22 @@ export async function initMcpServer(params: {
 export function selectTools(options?: McpOptions): McpTool[] {
   const tools: McpTool[] = [];
   if (options?.includeCodeTool ?? true) {
-    tools.push(codeTool({
-      blockedMethods: blockedMethodsForCodeTool(options),
-      codeExecutionMode: options?.codeExecutionMode ?? 'local',
-    }));
+    tools.push(
+      codeTool({
+        blockedMethods: blockedMethodsForCodeTool(options),
+        codeExecutionMode: options?.codeExecutionMode ?? 'local',
+      }),
+    );
   }
   if (options?.includeDocsTools ?? true) tools.push(createDocsSearchTool(options?.docsDir));
   return tools;
 }
 
-export async function executeHandler({ handler, reqContext, args }: {
+export async function executeHandler({
+  handler,
+  reqContext,
+  args,
+}: {
   handler: HandlerFunction;
   reqContext: McpRequestContext;
   args: Record<string, unknown> | undefined;

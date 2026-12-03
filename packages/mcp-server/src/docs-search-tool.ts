@@ -4,7 +4,10 @@ import { McpTool, Metadata, asTextContentResult } from './types';
 import { LocalDocsSearch } from './local-docs-search';
 
 export const metadata: Metadata = {
-  resource: 'all', operation: 'read', tags: [], httpMethod: 'get',
+  resource: 'all',
+  operation: 'read',
+  tags: [],
+  httpMethod: 'get',
 };
 
 export const tool: Tool = {
@@ -55,16 +58,18 @@ export function createDocsSearchTool(docsDir?: string): McpTool {
     tool,
     handler: async ({ args }) => {
       const body = args ?? {};
-      if (typeof body.query !== 'string' || typeof body.language !== 'string') {
+      if (typeof body['query'] !== 'string' || typeof body['language'] !== 'string') {
         throw new Error('search_docs requires string query and language arguments');
       }
       const search = await getSearch(directory);
-      return asTextContentResult(search.search({
-        query: body.query,
-        language: body.language,
-        detail: typeof body.detail === 'string' ? body.detail : 'default',
-        maxResults: 10,
-      }).results);
+      return asTextContentResult(
+        search.search({
+          query: body['query'],
+          language: body['language'],
+          detail: typeof body['detail'] === 'string' ? body['detail'] : 'default',
+          maxResults: 10,
+        }).results,
+      );
     },
   };
 }
